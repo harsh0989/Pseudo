@@ -2,7 +2,10 @@ import express from 'express';
 
 const app = express();
 app.use(express.json({ limit: '300kb' }));
-const MODEL = process.env.MODEL ?? 'claude-sonnet-5-5';
+
+const PROVIDER = process.env.PROVIDER ?? 'anthropic'; // 'anthropic' | 'local'
+const MODEL = process.env.MODEL ?? (PROVIDER === 'local' ? '' : 'claude-sonnet-5-5');
+const LOCAL_URL = process.env.LOCAL_URL ?? 'http://localhost:11434/v1'; // Ollama default
 
 const REVIEW_SYS = `You are a strict but kind coding-interview coach. Return ONLY JSON:
 {"planScore":0-10,"summary":string,"complexity":{"stated":string,"actual":string,"correct":boolean},
@@ -16,7 +19,7 @@ Level 1: name the pattern family only. Level 2: the key insight in two sentences
 Level 3: outline the approach in steps. Never write code. Use the user's plan so you don't repeat what they already know.`;
 
 // The user's key is forwarded per request. Nothing is stored or logged.
-async function ask(key: string, system: string, user: string): Promise<string> {
+async function askAnthropic(key: string, system: string, user: string): Promise<string> {
   const r = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
@@ -27,6 +30,26 @@ async function ask(key: string, system: string, user: string): Promise<string> {
   return d.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
 }
 
+// Any OpenAI-compatible server (Ollama, llama.cpp, vLLM).
+async function askLocal(system: string, user: string): Promise<string> {
+  if (!MODEL) throw new Error('Set MODEL to your local model name');
+  const r = await fetch(`${LOCAL_URL}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: MODEL,
+      max_tokens: 1500,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    }),
+  });
+  if (!r.ok) throw new Error(`Local model failed (${r.status})`);
+  const d: any = await r.json();
+  return d.choices[0].message.content;
+}
+
+const ask = (key: string, system: string, user: string) =>
+  PROVIDER === 'local' ? askLocal(system, user) : askAnthropic(key, system, user);
+
 function context(b: any): string {
   const snaps = (b.snapshots ?? []).slice(-6)
     .map((s: any) => `[${Math.round(s.t / 1000)}s]\n${s.code}`).join('\n---\n');
@@ -35,8 +58,8 @@ function context(b: any): string {
 
 const route = (fn: (b: any, key: string) => Promise<unknown>) =>
   async (req: express.Request, res: express.Response): Promise<void> => {
-    const key = req.header('x-api-key');
-    if (!key) {
+    const key = req.header('x-api-key') ?? '';
+    if (!key && PROVIDER !== 'local') {
       res.status(400).json({ error: 'Add your API key first' });
       return;
     }
@@ -57,4 +80,4 @@ app.post('/api/hint', route(async (b, key) => {
   return { hint: await ask(key, HINT_SYS(level), context(b)) };
 }));
 
-app.listen(8787, () => console.log('API on :8787'));
+app.listen(8787, () => console.log(`API on :8787 (${PROVIDER})`));
