@@ -1,11 +1,11 @@
 import Editor from '@monaco-editor/react';
 import { useEffect, useRef } from 'react';
 
-interface Props { code: string; onChange: (v: string) => void; onSnapshot: () => void }
+interface Props { code: string; language: string; onChange: (v: string) => void; onSnapshot: () => void }
 
-export function CodeEditor({ code, onChange, onSnapshot }: Props) {
+export function CodeEditor({ code, language, onChange, onSnapshot }: Props) {
   const dirty = useRef(false);
-  // Record a snapshot every 10s, only if the code changed since the last one.
+  // Snapshot every 10s, only if the code changed since the last one.
   useEffect(() => {
     const id = setInterval(() => {
       if (dirty.current) { dirty.current = false; onSnapshot(); }
@@ -15,7 +15,7 @@ export function CodeEditor({ code, onChange, onSnapshot }: Props) {
 
   return (
     <Editor
-      height="100%" language="python" value={code}
+      height="100%" language={language} value={code}
       options={{ fontFamily: 'JetBrains Mono', fontSize: 14, minimap: { enabled: false } }}
       onChange={v => { dirty.current = true; onChange(v ?? ''); }}
     />

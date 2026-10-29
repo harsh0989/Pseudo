@@ -1,4 +1,5 @@
 import express from 'express';
+import { migrate, pool } from './db.js';
 
 const app = express();
 app.use(express.json({ limit: '300kb' }));
@@ -36,11 +37,7 @@ async function askLocal(system: string, user: string): Promise<string> {
   const r = await fetch(`${LOCAL_URL}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 1500,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    }),
+    body: JSON.stringify({ model: MODEL, max_tokens: 1500, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
   });
   if (!r.ok) throw new Error(`Local model failed (${r.status})`);
   const d: any = await r.json();
@@ -51,23 +48,16 @@ const ask = (key: string, system: string, user: string) =>
   PROVIDER === 'local' ? askLocal(system, user) : askAnthropic(key, system, user);
 
 function context(b: any): string {
-  const snaps = (b.snapshots ?? []).slice(-6)
-    .map((s: any) => `[${Math.round(s.t / 1000)}s]\n${s.code}`).join('\n---\n');
+  const snaps = (b.snapshots ?? []).slice(-6).map((s: any) => `[${Math.round(s.t / 1000)}s]\n${s.code}`).join('\n---\n');
   return `PROBLEM:\n${b.problem}\n\nPLAN:\n${b.plan}\n\nFINAL CODE:\n${b.code}\n\nCODE SNAPSHOTS:\n${snaps}`;
 }
 
 const route = (fn: (b: any, key: string) => Promise<unknown>) =>
   async (req: express.Request, res: express.Response): Promise<void> => {
     const key = req.header('x-api-key') ?? '';
-    if (!key && PROVIDER !== 'local') {
-      res.status(400).json({ error: 'Add your API key first' });
-      return;
-    }
-    try {
-      res.json(await fn(req.body, key));
-    } catch (e) {
-      res.status(502).json({ error: (e as Error).message });
-    }
+    if (!key && PROVIDER !== 'local') { res.status(400).json({ error: 'Add your API key first' }); return; }
+    try { res.json(await fn(req.body, key)); }
+    catch (e) { res.status(502).json({ error: (e as Error).message }); }
   };
 
 app.post('/api/review', route(async (b, key) => {
@@ -80,4 +70,25 @@ app.post('/api/hint', route(async (b, key) => {
   return { hint: await ask(key, HINT_SYS(level), context(b)) };
 }));
 
+// Session history (single user, local use).
+app.post('/api/sessions', route(async (b) => {
+  const r = await pool.query(
+    'insert into sessions (slug, language, plan, code, review, duration_ms) values ($1,$2,$3,$4,$5,$6) returning id',
+    [b.slug ?? '', b.language ?? '', b.plan ?? '', b.code ?? '', b.review ?? null, b.durationMs ?? 0],
+  );
+  return { id: r.rows[0].id };
+}));
+
+app.get('/api/sessions', route(async () =>
+  (await pool.query('select id, slug, language, plan, notes, review, duration_ms, created_at from sessions order by id desc limit 50')).rows,
+));
+
+app.patch('/api/sessions/:id', async (req, res) => {
+  try {
+    await pool.query('update sessions set notes = $1 where id = $2', [req.body.notes ?? '', Number(req.params.id)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ error: (e as Error).message }); }
+});
+
+migrate().catch(e => console.error('Database unavailable (history disabled):', e.message));
 app.listen(8787, () => console.log(`API on :8787 (${PROVIDER})`));
